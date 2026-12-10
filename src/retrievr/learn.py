@@ -27,9 +27,10 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cache
 from typing import Any, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator
 
 from retrievr.browser import BrowserBlockedError, BrowserUnavailableError, Discoverer, Exchange
 from retrievr.candidates import (
@@ -60,6 +61,7 @@ from retrievr.classify import (
     classify,
     classify_with_llm,
     document_table,
+    label_model,
     needs_decision,
 )
 from retrievr.endpoints import (
@@ -108,7 +110,14 @@ from retrievr.recipe import (
     YearRange,
     run_recipe,
 )
-from retrievr.taxonomy import DocumentType, taxonomy_text
+from retrievr.taxonomy import (
+    DOCUMENT_TYPES,
+    INVESTOR_RELATIONS,
+    DocumentType,
+    Taxonomy,
+    adapt,
+    type_literal,
+)
 from retrievr.urls import host_of, is_allowed, normalize_url
 
 log = logging.getLogger("retrievr.learn")
@@ -420,6 +429,7 @@ class LearnContext:
     start_url: str
     years: Collection[int] | None
     today: date
+    taxonomy: Taxonomy = INVESTOR_RELATIONS
 
     @property
     def recipe_name(self) -> str:
@@ -536,7 +546,7 @@ class Learner:
             f"Fiscal years checked now: {years} (the recipe must still cover every year)."
             f"{notes}\n\n{untrusted('pages', digests)}"
         )
-        system = STRUCTURE_SYSTEM
+        system = structure_system(self.ctx.taxonomy)
         embedded = any(ex.embedded for ep in self.endpoints for ex in ep.exchanges)
         if self.hint is not None:
             system += REPAIR_ADDENDUM
@@ -544,7 +554,8 @@ class Learner:
         if self.details:
             system += DETAILS_ADDENDUM
         if self.endpoints:
-            system += ENDPOINTS_ADDENDUM + (EMBEDDED_ADDENDUM if embedded else "")
+            system += endpoints_addendum(self.ctx.taxonomy)
+            system += EMBEDDED_ADDENDUM if embedded else ""
             user += "\n\n" + untrusted(
                 "endpoints", digest_endpoints(self.endpoints, self.ctx.today)
             )
@@ -1064,7 +1075,7 @@ class Learner:
             + untrusted("documents", table)
         )
         messages: list[Message] = [
-            {"role": "system", "content": RULES_SYSTEM + taxonomy_text()},
+            {"role": "system", "content": RULES_SYSTEM + self.ctx.taxonomy.text()},
             {"role": "user", "content": user},
         ]
         return messages, dict(zip(ids, docs, strict=True))
@@ -1078,7 +1089,8 @@ class Learner:
         while attempt < 1 + self.max_rule_repairs:
             attempt += 1
             try:
-                reply = self.llm.structured(messages, RulesReply, step="rules")
+                model = rules_reply_model(self.ctx.taxonomy.ids)
+                reply = self.llm.structured(messages, model, step="rules")
             except StructuredOutputError as exc:
                 if best is not None:
                     log.info("rules repair failed (%s): keeping the best rules", exc)
@@ -1215,6 +1227,52 @@ class RulesReply(_Reply):
     period_rules: list[PeriodRuleDraft]
     language_rules: list[LanguageRuleDraft]
     labels: list[DocumentLabel]
+
+
+@cache
+def rules_reply_model(ids: tuple[str, ...]) -> type[RulesReply]:
+    """:class:`RulesReply` whose types are ``ids`` (a host taxonomy, ADR 0017)."""
+    if ids == tuple(DOCUMENT_TYPES):
+        return RulesReply
+    rule: Any = create_model("TypeRuleDraft", __base__=TypeRuleDraft, type=(type_literal(ids), ...))
+    label: Any = label_model(ids)
+    return create_model(
+        "RulesReply", __base__=RulesReply, type_rules=(list[rule], ...), labels=(list[label], ...)
+    )
+
+
+def structure_system(taxonomy: Taxonomy) -> str:
+    """The structure prompt for ``taxonomy`` (the default one keeps it as written)."""
+    in_scope = "; ".join(v for k, v in taxonomy.types.items() if k != "other")
+    leave_out = f", {taxonomy.leave_out}" if taxonomy.leave_out else ""
+    return adapt(
+        STRUCTURE_SYSTEM,
+        taxonomy,
+        {
+            "financial documents of investor-relations web pages": taxonomy.collects,
+            "(reports, results presentations, press\nreleases, financial data, transcripts, "
+            "registration documents...)": f"({in_scope})",
+            "navigation menus, banners, footers, legal or cookie documents, documents repeated\n"
+            "     on every page, and separate sections for debt investors (credit updates, "
+            "ratings,\n     debt programmes and prospectuses).": "navigation menus, banners, "
+            f"cookie or privacy notices, documents repeated on every page{leave_out}.",
+        },
+    )
+
+
+def endpoints_addendum(taxonomy: Taxonomy) -> str:
+    leave_out = f": {taxonomy.leave_out}" if taxonomy.leave_out else ""
+    return adapt(
+        ENDPOINTS_ADDENDUM,
+        taxonomy,
+        {
+            "Leave out sections that are not financial\n  reporting (thematic or marketing "
+            "presentations, product news) and sections for debt\n  investors (credit updates, "
+            "ratings, debt programmes and prospectuses).": (
+                f"Leave out sections out of scope{leave_out}."
+            )
+        },
+    )
 
 
 RULES_SYSTEM = f"""You write the classification rules of a retrievr recipe, and you label
@@ -1419,6 +1477,7 @@ def classify_remaining(
     *,
     issuer: str,
     years: Collection[int] | None,
+    taxonomy: Taxonomy = INVESTOR_RELATIONS,
 ) -> dict[str, Decision]:
     """LLM decisions for documents the rules and earlier decisions leave undecided.
 
@@ -1432,7 +1491,7 @@ def classify_remaining(
     ]
     if not pending:
         return {}
-    return classify_with_llm(llm, pending, issuer=issuer)
+    return classify_with_llm(llm, pending, issuer=issuer, taxonomy=taxonomy)
 
 
 # -- request -> filter ---------------------------------------------------------------
@@ -1519,12 +1578,41 @@ _RESULTS_WORDS = re.compile(
 )
 
 
-def compile_request(llm: StructuredLLM, request: str, *, today: date) -> Filter:
+_IR_REQUEST_NOTES = FILTER_SYSTEM[
+    FILTER_SYSTEM.index('"results documents",') : FILTER_SYSTEM.index("are named).") + 11
+]
+"""The investor-relations vocabulary of the filter prompt (replaced for other taxonomies)."""
+
+
+def filter_system(taxonomy: Taxonomy) -> str:
+    notes = taxonomy.request_notes or "use the type descriptions."
+    return adapt(FILTER_SYSTEM, taxonomy, {_IR_REQUEST_NOTES: notes})
+
+
+@cache
+def filter_model(ids: tuple[str, ...]) -> type[Filter]:
+    """:class:`Filter` whose types are ``ids`` (a host taxonomy, ADR 0017)."""
+    if ids == tuple(DOCUMENT_TYPES):
+        return Filter
+    kind: Any = type_literal(ids)
+    return create_model(
+        "Filter",
+        __base__=Filter,
+        types=(list[kind] | None, None),
+        exclude_types=(list[kind], Field(default_factory=list)),
+    )
+
+
+def compile_request(
+    llm: StructuredLLM, request: str, *, today: date, taxonomy: Taxonomy = INVESTOR_RELATIONS
+) -> Filter:
     messages: list[Message] = [
-        {"role": "system", "content": FILTER_SYSTEM + taxonomy_text()},
+        {"role": "system", "content": filter_system(taxonomy) + taxonomy.text()},
         {"role": "user", "content": f"Today: {today.isoformat()}\nRequest: {request}"},
     ]
-    compiled = llm.structured(messages, Filter, step="filter")
+    compiled = llm.structured(messages, filter_model(taxonomy.ids), step="filter")
+    if not taxonomy.is_default:  # the vocabulary fixes below are investor-relations ones
+        return compiled
     return with_named_types(request, with_results_types(request, compiled))
 
 

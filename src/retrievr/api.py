@@ -42,7 +42,6 @@ from retrievr.fetch import (
 )
 from retrievr.health import HealthReport, Probe, assess
 from retrievr.learn import (
-    FILTER_SYSTEM,
     Filter,
     LearnContext,
     Learner,
@@ -50,6 +49,8 @@ from retrievr.learn import (
     classify_remaining,
     compile_request,
     filter_json,
+    filter_model,
+    filter_system,
     health_for,
 )
 from retrievr.llm import (
@@ -60,6 +61,7 @@ from retrievr.llm import (
     ResponseCache,
     StructuredLLM,
 )
+from retrievr.pages import CaptureResult, capture_page
 from retrievr.recipe import (
     FoundDocument,
     Recipe,
@@ -71,6 +73,7 @@ from retrievr.recipe import (
 )
 from retrievr.repair import RepairContext, Repairer, RepairResult
 from retrievr.store import StateStore
+from retrievr.taxonomy import INVESTOR_RELATIONS, Taxonomy
 from retrievr.urls import host_of
 from retrievr.validate import Reachability, ValidationReport, validate_runs
 
@@ -272,6 +275,8 @@ class Retrievr:
         self._llm_transport = llm_transport
         self._sleep = sleep
         self._today = today
+        tax = self.settings.taxonomy
+        self.taxonomy = Taxonomy.custom(**tax.model_dump()) if tax else INVESTOR_RELATIONS
 
     @property
     def today(self) -> date:
@@ -304,11 +309,13 @@ class Retrievr:
 
     def compile(self, llm: StructuredLLM, request: str) -> Filter:
         """The filter of a request, from the state cache or compiled once by the LLM."""
-        prompt = hashlib.sha256(FILTER_SYSTEM.encode()).hexdigest()[:12]  # a new prompt recompiles
+        tax = self.taxonomy
+        text = filter_system(tax) + ("" if tax.is_default else tax.text())
+        prompt = hashlib.sha256(text.encode()).hexdigest()[:12]  # a new prompt recompiles
         key = hashlib.sha256(f"{self.today.year}|{prompt}|{request.strip()}".encode()).hexdigest()
         if (cached := self.store.filter_json(key)) is not None:
-            return Filter.model_validate_json(cached)
-        compiled = compile_request(llm, request, today=self.today)
+            return filter_model(tax.ids).model_validate_json(cached)
+        compiled = compile_request(llm, request, today=self.today, taxonomy=tax)
         self.store.save_filter(key, request, filter_json(compiled))
         return compiled
 
@@ -344,6 +351,45 @@ class Retrievr:
 
     def _emit(self, kind: str, site: str, message: str, **data: object) -> None:
         emit(self.on_event, Event(kind, site, message, data))  # type: ignore[arg-type]
+
+    # -- capture -----------------------------------------------------------------------
+
+    def capture(
+        self, url: str, *, issuer: str | None = None, doc_type: str = "web_page"
+    ) -> CaptureResult:
+        """Save the text of one page as a document, and say whether it changed since the
+        last capture (ADR 0018). Deterministic: no LLM, no recipe. Robots, blocks and the
+        host session apply as for any fetch."""
+        if not re.match(r"^https?://[^/\s]+", url.strip(), re.IGNORECASE):
+            raise ValueError(f"invalid page URL {url!r}: expected http:// or https://...")
+        url = url.strip()
+        site = issuer or issuer_from_url(url)
+        run_id = self.store.start_run("capture", site)
+        try:
+            with self._fetcher() as fetcher:
+                result = capture_page(
+                    fetcher, self.settings.output.output_dir, url, site=site, doc_type=doc_type
+                )
+        except BlockedError as exc:
+            result = CaptureResult(url=url, site=site, status="blocked", errors=[str(exc)])
+            self._emit("blocked", site, str(exc))
+        except UnauthorizedError as exc:
+            result = CaptureResult(url=url, site=site, status="unauthorized", errors=[str(exc)])
+            self._emit("unauthorized", site, str(exc))
+        except FetchError as exc:
+            result = CaptureResult(url=url, site=site, status="error", errors=[str(exc)])
+        self.store.finish_run(
+            run_id,
+            status=result.status,
+            documents=1 if result.path else 0,
+            llm_calls=0,
+            cost_usd=0.0,
+            detail={"errors": result.errors, "path": result.path},
+        )
+        self._emit(
+            "page_captured", site, f"{result.status}: {result.path or url}", status=result.status
+        )
+        return result
 
     # -- learn -------------------------------------------------------------------------
 
@@ -415,7 +461,9 @@ class Retrievr:
         llm: StructuredLLM,
         result: LearnResult,
     ) -> None:
-        context = LearnContext(issuer=site, start_url=url, years=years, today=self.today)
+        context = LearnContext(
+            issuer=site, start_url=url, years=years, today=self.today, taxonomy=self.taxonomy
+        )
         discoverer = self._discoverer
         if discoverer is None and self.settings.browser.enabled:
             discoverer = BrowserDiscovery(self.settings.browser, fetcher)
@@ -432,7 +480,9 @@ class Retrievr:
         recipe, first, reachability = self._downloadable(recipe, first, fetcher, check_years)
         decisions: dict[str, Decision] = dict(rules.decisions)
         decisions.update(
-            classify_remaining(llm, first.documents, decisions, issuer=site, years=years)
+            classify_remaining(
+                llm, first.documents, decisions, issuer=site, years=years, taxonomy=self.taxonomy
+            )
         )
         documents = apply_decisions(first.documents, decisions)
         recipe = recipe.model_copy(update={"health": health_for(documents)})
@@ -531,7 +581,12 @@ class Retrievr:
                     llm, ledger = self._llm(run_id)
                 try:
                     new = classify_remaining(
-                        llm, documents, decisions, issuer=recipe.issuer, years=years
+                        llm,
+                        documents,
+                        decisions,
+                        issuer=recipe.issuer,
+                        years=years,
+                        taxonomy=self.taxonomy,
                     )
                     if new:
                         self.store.save_decisions(recipe.recipe, new)
@@ -818,6 +873,7 @@ class Retrievr:
             ledger=ledger,
             discoverer=discoverer,
             probe=self._probe(fetcher, recipe),
+            taxonomy=self.taxonomy,
         )
         result = Repairer(recipe, report, self.store.known_documents(site), fetcher, ctx).repair()
         for attempt in result.attempts:

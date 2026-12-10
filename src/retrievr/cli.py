@@ -104,6 +104,13 @@ def build_parser() -> argparse.ArgumentParser:
     _years_option(repair, "only these fiscal years")
     repair.add_argument("--no-browser", action="store_true", help="never open a browser")
 
+    capture = sub.add_parser(
+        "capture", parents=[common], help="save the text of a page (no LLM): new, changed?"
+    )
+    capture.add_argument("url", help="the page, e.g. a product page")
+    capture.add_argument("--issuer", help="site name (slug); default from the URL")
+    capture.add_argument("--type", default="web_page", help="document type (default web_page)")
+
     install = sub.add_parser("install", parents=[common], help="activate a hand-written recipe")
     install.add_argument("recipe", type=Path)
     install.add_argument("--site", help="site name (default: the recipe's issuer)")
@@ -318,8 +325,29 @@ def _install(r: Any, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     return payload, EXIT_OK
 
 
+def _capture(r: Any, args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    result = r.capture(args.url, issuer=args.issuer, doc_type=args.type)
+    payload = {
+        "site": result.site,
+        "status": result.status,
+        "url": result.url,
+        "title": result.title,
+        "path": result.path,
+        "sha256": result.sha256,
+        "previous_sha256": result.previous_sha256,
+        "chars": result.chars,
+        "warnings": result.warnings,
+        "errors": result.errors,
+    }
+    if result.path:
+        payload["output_dir"] = str(r.settings.output.output_dir.resolve())
+    codes = {"blocked": EXIT_BLOCKED, "unauthorized": EXIT_UNAUTHORIZED, "error": EXIT_FAILED}
+    return payload, codes.get(result.status, EXIT_OK)
+
+
 COMMANDS = {
     "learn": _learn,
+    "capture": _capture,
     "run": _run,
     "check": _check,
     "repair": _repair_command,
@@ -447,6 +475,8 @@ def _print_human(payload: dict[str, Any], out: TextIO) -> None:
     if payload.get("downloads"):
         parts = ", ".join(f"{n} {k}" for k, n in payload["downloads"].items())
         print(f"  downloads: {parts}", file=out)
+    if payload.get("command") == "capture" and payload.get("path"):
+        print(f"  text: {payload['path']} ({payload['chars']} characters)", file=out)
     if payload.get("output_dir"):
         print(f"  files in: {payload['output_dir']} (see manifest.json)", file=out)
     for problem in (payload.get("download_problems") or [])[:10]:

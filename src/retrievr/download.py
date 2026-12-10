@@ -395,11 +395,11 @@ def target_path(issuer: str, doc: FoundDocument) -> str:
     """``<issuer>/<year>/<type>_<period>_<lang>.<ext>`` with safe components."""
     year = str(doc.fiscal_year) if doc.fiscal_year else "unknown-year"
     name = "_".join(
-        _safe(part)
+        safe_component(part)
         for part in (doc.type or "document", doc.period or "noperiod", doc.language or "und")
     )
-    ext = _safe(doc.extension or "bin").lower()
-    return f"{_safe(issuer)}/{year}/{name}.{ext}"
+    ext = safe_component(doc.extension or "bin").lower()
+    return f"{safe_component(issuer)}/{year}/{name}.{ext}"
 
 
 def sniff_extension(head: bytes) -> str | None:
@@ -443,7 +443,7 @@ def check_container(extension: str, path: Path) -> str | None:
     return None
 
 
-def _safe(value: str) -> str:
+def safe_component(value: str) -> str:
     """One path component: letters, digits, ``_`` and ``-`` only (no dots, no separators)."""
     cleaned = re.sub(r"-{2,}", "-", _UNSAFE.sub("-", value)).strip("-")
     return cleaned or "x"

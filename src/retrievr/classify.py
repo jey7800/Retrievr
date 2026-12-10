@@ -14,14 +14,22 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
-from typing import TYPE_CHECKING, Literal
+from functools import cache, cached_property
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import unquote, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
 from retrievr.llm import UNTRUSTED_NOTICE, StructuredLLM, untrusted
-from retrievr.taxonomy import DocumentType, canonical_period, taxonomy_text
+from retrievr.taxonomy import (
+    DOCUMENT_TYPES,
+    INVESTOR_RELATIONS,
+    DocumentType,
+    Taxonomy,
+    adapt,
+    canonical_period,
+    type_literal,
+)
 
 if TYPE_CHECKING:
     from retrievr.recipe import FoundDocument
@@ -312,6 +320,22 @@ class LabelBatch(BaseModel):
     labels: list[DocumentLabel]
 
 
+@cache
+def label_model(ids: tuple[str, ...]) -> type[DocumentLabel]:
+    """:class:`DocumentLabel` whose type is one of ``ids`` (a host taxonomy, ADR 0017)."""
+    if ids == tuple(DOCUMENT_TYPES):
+        return DocumentLabel
+    return create_model("DocumentLabel", __base__=DocumentLabel, type=(type_literal(ids), ...))
+
+
+@cache
+def label_batch_model(ids: tuple[str, ...]) -> type[LabelBatch]:
+    if ids == tuple(DOCUMENT_TYPES):
+        return LabelBatch
+    label: Any = label_model(ids)
+    return create_model("LabelBatch", __base__=LabelBatch, labels=(list[label], ...))
+
+
 def describe_document(doc_id: str, doc: FoundDocument) -> dict[str, str]:
     """Compact, prompt-friendly view of a document (texts that rules can read)."""
     path = unquote(urlsplit(doc.url).path)
@@ -349,6 +373,14 @@ name, link text, headings and table headers. Use only the listed type ids.
 """
 
 
+def fallback_system(taxonomy: Taxonomy) -> str:
+    return adapt(
+        FALLBACK_SYSTEM,
+        taxonomy,
+        {"documents listed on investor-relations web pages": taxonomy.collects},
+    )
+
+
 def classify_with_llm(
     llm: StructuredLLM,
     docs: Sequence[FoundDocument],
@@ -356,6 +388,7 @@ def classify_with_llm(
     issuer: str,
     step: str = "classify",
     batch_size: int = FALLBACK_BATCH,
+    taxonomy: Taxonomy = INVESTOR_RELATIONS,
 ) -> dict[str, Decision]:
     """Ask the LLM for the documents the rules could not fully classify."""
     decisions: dict[str, Decision] = {}
@@ -363,14 +396,14 @@ def classify_with_llm(
         batch = list(docs[start : start + batch_size])
         table, ids = document_table(batch)
         messages = [
-            {"role": "system", "content": FALLBACK_SYSTEM + taxonomy_text()},
+            {"role": "system", "content": fallback_system(taxonomy) + taxonomy.text()},
             {
                 "role": "user",
                 "content": f"Issuer: {issuer}\nGive one label per document id.\n"
                 + untrusted("documents", table),
             },
         ]
-        reply = llm.structured(messages, LabelBatch, step=step)
+        reply = llm.structured(messages, label_batch_model(taxonomy.ids), step=step)
         by_id = {label.id: label for label in reply.labels}
         for doc_id, doc in zip(ids, batch, strict=True):
             if (label := by_id.get(doc_id)) is not None:

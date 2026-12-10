@@ -22,6 +22,7 @@ EventKind = Literal[
     "recipe_repaired",  # a repaired recipe passed validation and replaced the broken one
     "site_degraded",  # the recipe is broken and no repair passed: the old one stays active
     "document_downloaded",  # one document handled by the downloader (progress, with status)
+    "page_captured",  # the text of a page was captured: new, changed or unchanged
 ]
 
 

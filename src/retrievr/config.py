@@ -85,12 +85,25 @@ class StateSettings(_Section):
     """Learned recipes, SQLite state (runs, LLM ledger, decisions) and the LLM cache."""
 
 
+class TaxonomySettings(_Section):
+    """The host's own document types (ADR 0017). Absent: investor-relations types."""
+
+    collects: str = Field(min_length=1)
+    """What the documents are, e.g. "insurance product documents of bank websites"."""
+    types: dict[str, str] = Field(min_length=1)
+    """snake_case id -> description; ``other`` is added when missing."""
+    conventions: str = ""
+    leave_out: str = ""
+    request_notes: str = ""
+
+
 class Settings(_Section):
     fetch: FetchSettings = FetchSettings()
     output: OutputSettings = OutputSettings()
     llm: LLMSettings = LLMSettings()
     browser: BrowserSettings = BrowserSettings()
     state: StateSettings = StateSettings()
+    taxonomy: TaxonomySettings | None = None
 
 
 def load_settings(path: Path | str | None = None) -> Settings:

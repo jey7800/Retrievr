@@ -34,6 +34,7 @@ retrievr run example-issuer             # replay, check health, repair if broken
 retrievr check example-issuer           # health check only: no LLM, no download
 retrievr repair example-issuer          # run the repair ladder on demand
 retrievr install recipes/example-issuer-ir@1.yaml   # activate a hand-written recipe
+retrievr capture https://example-issuer.com/notice  # save the text of a page (no LLM)
 ```
 
 `--years 2024-2025` (or `2024,2025`) keeps only the documents of those fiscal years, for
@@ -172,6 +173,41 @@ does not link, and a recipe (schema v5) reads it from the page on every run
 (`response.embedded`). JSON item paths may use `*` for lists spread over keys
 (`{"2025": {"Q1": [...]}}` is `*.*`); the keys it goes through (2025, Q1) describe the
 documents, for the rules.
+
+## Other kinds of documents (host taxonomy)
+
+The document types and prompts default to investor-relations publications. A host that
+collects other documents gives its own types; they replace the default ones in every
+prompt and LLM schema (ADR 0017):
+
+```toml
+[taxonomy]
+collects = "contractual documents of insurance products sold on bank websites"
+leave_out = "documents of other products, annual reports, press releases"  # optional
+request_notes = '"CG" is general_conditions'                               # optional
+
+[taxonomy.types]
+general_conditions = "General terms and conditions of an insurance product"
+product_information = "Standardised insurance product information document (IPID)"
+```
+
+## Text of a page (capture)
+
+Some information is written on a page, not in a file it links. `capture` saves the
+visible text of one page as a `.txt` document and says whether it changed since the
+last capture (`new`, `changed`, `unchanged`). No LLM, no recipe (ADR 0018):
+
+```bash
+retrievr capture https://www.example-bank.com/insurance/car --type product_page --json
+```
+
+```python
+result = r.capture("https://www.example-bank.com/insurance/car", doc_type="product_page")
+print(result.status, result.path, result.previous_sha256)
+```
+
+Versions are kept as `<site>/pages/<type>_<page>_<sha8>.txt` and listed in
+`manifest.json`. Pages filled by JavaScript are not rendered (a warning says so).
 
 ## Sites behind a login (host sessions)
 

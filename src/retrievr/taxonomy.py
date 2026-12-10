@@ -1,13 +1,17 @@
-"""Canonical document types (ADR 0005).
+"""Canonical document types (ADR 0005) and host taxonomies (ADR 0017).
 
 Recipes may still use other ``snake_case`` ids; the benchmark ground truth, and later
-the compiled request filters, use these.
+the compiled request filters, use these. A host that collects other documents than
+investor-relations publications gives its own :class:`Taxonomy` (``[taxonomy]`` in the
+settings): its types replace these in every prompt and LLM schema.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Literal, get_args
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, get_args
 
 DOCUMENT_TYPES: dict[str, str] = {
     "urd": "Universal registration document (or equivalent registration document)",
@@ -71,14 +75,91 @@ presentations, annual reports, registration documents, annual financial statemen
 reporting period (a policy, a tax strategy)."""
 
 
+GENERIC_PERIODS = """Periods: the reporting period a document covers, written 2025-Q3,
+2025-H1, 2025-FY or 2025; null when it covers no reporting period (terms and conditions,
+product sheets, policies), even when it shows an edition date."""
+
+_TYPE_ID = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+@dataclass(frozen=True)
+class Taxonomy:
+    """What the host collects: document types and how to tell them apart (ADR 0017)."""
+
+    types: Mapping[str, str]
+    """Type id (snake_case) -> description, as the LLM sees them. Always has ``other``."""
+    collects: str
+    """What the documents are, e.g. "insurance product documents of bank websites"."""
+    conventions: str = GENERIC_PERIODS
+    leave_out: str = ""
+    """What a listing must not include (prompt text)."""
+    request_notes: str = ""
+    """How words of a request map to type ids (prompt text)."""
+
+    @classmethod
+    def custom(
+        cls,
+        types: Mapping[str, str],
+        collects: str,
+        conventions: str = "",
+        leave_out: str = "",
+        request_notes: str = "",
+    ) -> Taxonomy:
+        bad = [t for t in types if not _TYPE_ID.match(t)]
+        if bad or not types:
+            raise ValueError(f"taxonomy type ids must be snake_case, got {bad or 'none'}")
+        if not collects.strip():
+            raise ValueError("taxonomy collects is required")
+        full = {**types, "other": types.get("other", "Any other document in scope")}
+        notes = (conventions.strip() + "\n" if conventions.strip() else "") + GENERIC_PERIODS
+        return cls(full, collects.strip(), notes, leave_out.strip(), request_notes.strip())
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(self.types)
+
+    @property
+    def is_default(self) -> bool:
+        return self.ids == tuple(DOCUMENT_TYPES)
+
+    def text(self) -> str:
+        """The taxonomy as prompt text."""
+        lines = [f"- {key}: {label}" for key, label in self.types.items()]
+        return "Document types:\n" + "\n".join(lines) + "\n" + self.conventions
+
+
+INVESTOR_RELATIONS = Taxonomy(
+    types=DOCUMENT_TYPES,
+    collects="financial documents of investor-relations web pages",
+    conventions=CONVENTIONS,
+)
+"""The default taxonomy, the one the prompts were written for."""
+
+
+def adapt(prompt: str, taxonomy: Taxonomy, replacements: Mapping[str, str]) -> str:
+    """``prompt`` for ``taxonomy``: unchanged for the default taxonomy; for another, its
+    investor-relations phrases (keys, each found exactly once) are replaced."""
+    if taxonomy.is_default:
+        return prompt
+    for old, new in replacements.items():
+        if prompt.count(old) != 1:  # pragma: no cover - guards prompt edits (tested)
+            raise RuntimeError(f"prompt phrase not found once: {old[:60]!r}")
+        prompt = prompt.replace(old, new)
+    return prompt
+
+
+def type_literal(ids: tuple[str, ...]) -> Any:
+    """``Literal[ids]``: the type field of a schema the LLM fills (it cannot invent a type)."""
+    return Literal.__getitem__(ids)
+
+
 def is_known_type(value: str) -> bool:
     return value in DOCUMENT_TYPES
 
 
 def taxonomy_text() -> str:
-    """The taxonomy as prompt text."""
-    lines = [f"- {key}: {label}" for key, label in DOCUMENT_TYPES.items()]
-    return "Document types:\n" + "\n".join(lines) + "\n" + CONVENTIONS
+    """The default taxonomy as prompt text."""
+    return INVESTOR_RELATIONS.text()
 
 
 def canonical_period(value: str | None) -> str | None:

@@ -62,6 +62,7 @@ from retrievr.recipe import (
     UrlTemplateSource,
     run_recipe,
 )
+from retrievr.taxonomy import INVESTOR_RELATIONS, Taxonomy
 from retrievr.urls import normalize_url, resolve_url
 from retrievr.validate import History, ValidationReport, validate_runs
 
@@ -172,6 +173,7 @@ class RepairContext:
     ledger: CostLedger | None = None
     discoverer: Discoverer | None = None
     probe: Probe | None = None
+    taxonomy: Taxonomy = INVESTOR_RELATIONS
 
 
 class Repairer:
@@ -248,7 +250,11 @@ class Repairer:
             raise LearnError("no LLM configured")
         start = self.ctx.start_url or default_start_url(self.recipe, self.ctx.today, self.targets)
         context = LearnContext(
-            issuer=self.recipe.issuer, start_url=start, years=self.ctx.years, today=self.ctx.today
+            issuer=self.recipe.issuer,
+            start_url=start,
+            years=self.ctx.years,
+            today=self.ctx.today,
+            taxonomy=self.ctx.taxonomy,
         )
         hint = RepairHint(
             previous=self.recipe,

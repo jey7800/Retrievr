@@ -138,10 +138,16 @@ def announced_format(a: HtmlElement, base_url: str) -> str:
     return text_format(words, _ROW_FORMAT)
 
 
+_SELF_OR_LINK_XPATH = (
+    "self::a[@href] | self::*[contains(local-name(), '-') and @href] | " + _LINK_XPATH
+)
+"""Links of a scope, the scope itself included (an item that is a card ``<a href>``)."""
+
+
 def _link_elements(scope: HtmlElement, link: str) -> list[HtmlElement]:
     if link == "a[href]":
-        return list(scope.xpath(_LINK_XPATH))
-    return select(scope, link)
+        return list(scope.xpath(_SELF_OR_LINK_XPATH))
+    return select(scope, link)  # CSS selection already includes the scope itself
 
 
 def file_extension(name: str | None) -> str:

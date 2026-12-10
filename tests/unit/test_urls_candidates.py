@@ -154,3 +154,17 @@ def test_table_context_reads_row_and_column_headers() -> None:
 def test_table_context_is_off_by_default() -> None:
     cands = extract_candidates(parse_html(TABLE), "https://ir.example.com/", extensions=["pdf"])
     assert all(c.row_header is None and c.column_header is None for c in cands)
+
+
+def test_an_item_that_is_itself_the_link_is_found() -> None:
+    page = b"""<html><body><section><h2>Documents</h2><div class="row">
+    <a class="card" href="/docs/terms.pdf"><h3 class="t">General terms</h3></a>
+    <a class="card" href="/docs/ipid.pdf"><h3 class="t">Product information</h3></a>
+    </div></section></body></html>"""
+    found = extract_candidates(
+        parse_html(page), "https://x.example/", container="body", item="a.card", title="h3.t"
+    )
+    assert [(c.url, c.title) for c in found] == [
+        ("https://x.example/docs/terms.pdf", "General terms"),
+        ("https://x.example/docs/ipid.pdf", "Product information"),
+    ]

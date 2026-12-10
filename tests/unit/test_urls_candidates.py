@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from retrievr.candidates import compile_selector, dom_path, extract_candidates, parse_html
+from retrievr.candidates import (
+    compile_selector,
+    dom_path,
+    extract_candidates,
+    group_document_links,
+    navigation_links,
+    parse_html,
+)
 from retrievr.urls import is_allowed, normalize_url, path_extension, resolve_url
 
 
@@ -23,6 +30,36 @@ def test_resolve_and_extension() -> None:
     assert url == "https://x.example/fr/base?page=1"
     assert path_extension("https://x.example/files/T4-2025_FR.PDF?dl=1") == "pdf"
     assert path_extension("https://x.example/files/") == ""
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "http://[broken/doc.pdf",
+        "https://[::1/x",
+        "https://x.example:abc/a.pdf",
+        "https://x.example:99999/",
+    ],
+)
+def test_resolve_url_gives_empty_for_malformed_links(href: str) -> None:
+    assert resolve_url(href, "https://x.example/fr/") == ""
+
+
+MALFORMED_PAGE = b"""<html><body>
+<a href="http://[broken/notice.pdf">Broken</a>
+<a href="https://x.example:abc/other">Bad port</a>
+<ul><li><a href="/docs/terms-2026.pdf">General terms</a></li></ul>
+<a href="/fr/archives">Archives</a>
+</body></html>"""
+
+
+def test_malformed_links_are_skipped_not_fatal() -> None:
+    root = parse_html(MALFORMED_PAGE)
+    base = "https://x.example/fr/"
+    urls = [c.url for g in group_document_links(root, base) for c in g.candidates]
+    assert urls == ["https://x.example/docs/terms-2026.pdf"]
+    nav = [n.url for n in navigation_links(root, base, "x.example")]
+    assert nav == ["https://x.example/fr/archives"]
 
 
 def test_is_allowed_requires_exact_host_and_http() -> None:

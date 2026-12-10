@@ -420,7 +420,10 @@ class Fetcher:
             resp = self._send(request, current)
             try:
                 if resp.status_code in REDIRECT_STATUSES and "location" in resp.headers:
-                    current = resolve_url(resp.headers["location"], current)
+                    location = resp.headers["location"]
+                    current = resolve_url(location, current)
+                    if not current:
+                        raise FetchError(f"invalid redirect location {location[:200]!r}", url=url)
                     if resp.status_code not in (307, 308):
                         method, content = "GET", None  # 301/302/303 turn a POST into a GET
                     continue

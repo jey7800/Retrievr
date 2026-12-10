@@ -32,9 +32,16 @@ def normalize_url(url: str) -> str:
 
 
 def resolve_url(href: str, base_url: str) -> str:
-    """Resolve ``href`` against ``base_url`` and drop the fragment."""
-    absolute = urljoin(base_url, href.strip())
-    parts = urlsplit(absolute)
+    """Resolve ``href`` against ``base_url`` and drop the fragment.
+
+    Pages hold malformed links (``http://[broken``, ``https://host:abc/``): an ``href``
+    that is not a valid URL resolves to ``""``, which callers skip; it never raises.
+    """
+    try:
+        parts = urlsplit(urljoin(base_url, href.strip()))
+        _ = parts.port  # raises on a port that is not a number in range
+    except ValueError:
+        return ""
     return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
 
 

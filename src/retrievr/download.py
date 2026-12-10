@@ -296,6 +296,8 @@ class Downloader:
                 raise _RejectedError(f"invalid base64 content at {spec.path}") from exc
             return self._save(tmp, doc, iter([content]), None, url)
         file_url = resolve_url(value.strip(), url)
+        if not file_url:
+            raise _RejectedError(f"invalid file URL at {spec.path or 'the reply'}")
         with self.fetcher.stream(file_url, allowed_domains=domains) as resp:
             return self._save(
                 tmp, doc, resp.iter_bytes(), resp.headers.get("content-type"), str(resp.url)

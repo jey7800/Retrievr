@@ -296,6 +296,8 @@ def _links(
         if not href or href.strip().lower().startswith(("javascript:", "mailto:", "tel:", "#")):
             continue
         url = resolve_url(href, base_url)
+        if not url:
+            continue
         if exts is not None and not (
             path_extension(url) in exts
             or file_extension(link_file_name(a)) in exts
@@ -317,7 +319,8 @@ def _row_element(a: HtmlElement, own_url: str, base_url: str) -> HtmlElement:
             href = other.get("href")
             if not href or href.strip().lower().startswith(("javascript:", "mailto:", "#")):
                 continue
-            if normalize_url(resolve_url(href, base_url)) != own_url:
+            other_url = resolve_url(href, base_url)
+            if other_url and normalize_url(other_url) != own_url:
                 return best
         best = anc
     return best
@@ -685,6 +688,8 @@ def json_candidates(
             absolute = resolve_url(url_template.replace("{value}", quote(raw, safe="")), base_url)
         else:
             absolute = resolve_url(raw, base_url)
+        if not absolute:
+            continue
         name = _text(json_path(entry, file_name)) if file_name else ""
         if url_template and not name:
             name = raw  # the file name is the only readable name of the link

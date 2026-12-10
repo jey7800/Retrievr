@@ -171,6 +171,8 @@ def _analyse_json(data: Any, base_url: str, links: Sequence[str] = ()) -> Respon
                     url = resolve_url(template.replace("{value}", quote(value, safe="")), base_url)
                 else:
                     continue
+                if not url:
+                    continue
                 counts[leaf] = counts.get(leaf, 0) + 1
                 docs.add(normalize_url(url))
                 had = True

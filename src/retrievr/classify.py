@@ -236,8 +236,13 @@ def classify(
 
 
 def normalize_period(match: re.Match[str]) -> tuple[str, int]:
-    """Canonical period (``2025-Q3``, ``2025-H1``, ``2025-FY`` or ``2025``) and its year."""
+    """Canonical period (``2025-Q3``, ``2025-H1``, ``2025-FY`` or ``2025``) and its year.
+
+    Raises ``ValueError`` when the ``year`` group took part in no match: a learned rule
+    may put the year inside an alternative (``(?P<year>20\\d{2})|annual``)."""
     groups = match.groupdict()
+    if not groups.get("year"):
+        raise ValueError(f"period match {match.group(0)!r} has no year")
     year = int(groups["year"])
     if len(groups["year"]) == 2:
         year += 2000

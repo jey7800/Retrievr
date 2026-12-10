@@ -112,6 +112,23 @@ def test_normalize_period_variants() -> None:
     assert normalize_period(re.search(r"(?P<fy>FY)(?P<year>24)", "FY24")) == ("2024-FY", 2024)  # type: ignore[arg-type]
 
 
+def test_period_rule_matching_without_year_is_skipped() -> None:
+    """Seen live on a learned recipe: the year sat inside an alternative, so a match left
+    the ``year`` group empty and learning crashed with a TypeError."""
+    rules = ClassifyRules.model_validate(
+        {
+            "period": [
+                {"pattern": r"(?P<year>20\d{2})-results|annual", "target": "url"},
+                {"pattern": r"(?P<year>20\d{2})", "target": "text"},
+            ],
+        }
+    )
+    c = classify(rules, url="https://x/annual-report.pdf", text="Annual report 2025")
+    assert (c.period, c.period_year) == ("2025", 2025)
+    n = classify(rules, url="https://x/annual-report.pdf", text="Annual report")
+    assert (n.period, n.period_year) == (None, None)
+
+
 def _page(items: str, next_href: str | None = None) -> str:
     nxt = f'<a class="next" href="{next_href}">next</a>' if next_href else ""
     return f"<html><body><div id='list'>{items}</div>{nxt}</body></html>"

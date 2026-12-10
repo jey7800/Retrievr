@@ -447,7 +447,15 @@ class Retrievr:
                 cost_usd=result.llm.cost_usd,
                 detail={"errors": result.errors, "notes": result.notes[-20:]},
             )
-            self._emit("run_finished", site, result.status, run="learn", run_id=run_id)
+            self._emit(
+                "run_finished",
+                site,
+                result.status,
+                run="learn",
+                run_id=run_id,
+                llm_calls=result.llm.calls,
+                cost_usd=result.llm.cost_usd,
+            )
         return result
 
     def _learn(
@@ -667,7 +675,15 @@ class Retrievr:
                 cost_usd=outcome.llm.cost_usd,
                 detail={"errors": outcome.errors},
             )
-            self._emit("run_finished", site, outcome.status, run="replay", run_id=run_id)
+            self._emit(
+                "run_finished",
+                site,
+                outcome.status,
+                run="replay",
+                run_id=run_id,
+                llm_calls=outcome.llm.calls,
+                cost_usd=outcome.llm.cost_usd,
+            )
         return outcome
 
     # -- health and repair -------------------------------------------------------------

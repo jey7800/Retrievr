@@ -17,7 +17,7 @@ EventKind = Literal[
     "unauthorized",  # the host session was refused (HTTP 401) or not given: log in again
     "budget_exceeded",  # the LLM cost cap of the run was reached
     "llm_error",  # the LLM endpoint failed or never returned valid output
-    "run_finished",  # a run (learn or replay) ended, with its status
+    "run_finished",  # a run (learn or replay) ended: status, llm_calls, cost_usd
     "health_alert",  # a health check gave suspect, stale or broken
     "recipe_repaired",  # a repaired recipe passed validation and replaced the broken one
     "site_degraded",  # the recipe is broken and no repair passed: the old one stays active

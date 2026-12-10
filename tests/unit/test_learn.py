@@ -424,3 +424,31 @@ def test_truncated_rules_reply_retries_with_fewer_documents(tmp_path: Path) -> N
         monkey.undo()
     assert result.status == "learned", result.errors
     assert seen[:2] == [4, 2]
+
+
+def test_run_finished_carries_llm_usage_when_learning_crashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host learns the cost of a learn that raised: ``run_finished`` is emitted before
+    the exception leaves ``learn`` (seen live: 4 minutes of LLM calls reported as 0)."""
+    from retrievr.llm import CallRecord, CostLedger
+
+    llm = default_llm()
+    record = CallRecord(
+        step="structure", model="m", key="k", messages=[], response="", input_tokens=10,
+        output_tokens=5, cost_usd=0.042, latency_s=0.1, cached=False, strategy=None,
+        attempts=1, at="",
+    )  # fmt: skip
+    llm.ledger = CostLedger(max_cost_usd=1.0, spent_usd=0.042, calls=[record])  # type: ignore[attr-defined]
+    events: list[Event] = []
+    r = make(tmp_path, llm, events)
+
+    def crash(*_args: object) -> None:
+        raise RuntimeError("bug in a learning step")
+
+    monkeypatch.setattr(r, "_learn", crash)
+    with pytest.raises(RuntimeError):
+        r.learn(f"{SITE}/results?year=2025", "press releases")
+    finished = events[-1]
+    assert finished.kind == "run_finished" and finished.message == "error"
+    assert finished.data["llm_calls"] == 1 and finished.data["cost_usd"] == 0.042

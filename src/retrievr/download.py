@@ -141,6 +141,10 @@ DownloadStatus = Literal[
 ]
 STOPPING_STATUSES = ("blocked", "unauthorized")
 """Outcomes after which no other document is tried (the site or the session refuses us)."""
+REFUSED_IN_A_ROW = 3
+"""A bare HTTP 403 on one file is that file's refusal (a broken or private link among
+public ones): the next files are tried. This many in a row, with no file served in
+between, is a block (ADR 0020)."""
 
 
 @dataclass(frozen=True)
@@ -149,6 +153,8 @@ class DownloadOutcome:
     status: DownloadStatus
     entry: ManifestEntry | None = None
     reason: str | None = None
+    http_status: int | None = None
+    """HTTP status that refused the file (``blocked``, ``rejected``), when there was one."""
 
 
 class Downloader:
@@ -175,9 +181,20 @@ class Downloader:
         self._forget_missing_files(manifest)
         outcomes: list[DownloadOutcome] = []
         todo = list(documents)
+        refused = 0  # bare HTTP 403 in a row, no file served in between
         try:
             for index, doc in enumerate(todo, start=1):
                 outcome = self.download(recipe, doc, manifest)
+                if outcome.status == "blocked" and outcome.http_status == 403:
+                    refused += 1
+                    if refused < REFUSED_IN_A_ROW:
+                        outcome = dataclasses.replace(
+                            outcome,
+                            status="rejected",
+                            reason="HTTP 403: the site refuses this file, the next ones are tried",
+                        )
+                elif outcome.status in ("downloaded", "duplicate_content"):
+                    refused = 0
                 outcomes.append(outcome)
                 if self._on_outcome is not None:
                     self._on_outcome(outcome, index, len(todo))
@@ -252,7 +269,7 @@ class Downloader:
         except _RejectedError as exc:
             return DownloadOutcome(doc, "rejected", reason=str(exc))
         except BlockedError as exc:
-            return DownloadOutcome(doc, "blocked", reason=str(exc))
+            return DownloadOutcome(doc, "blocked", reason=str(exc), http_status=exc.status)
         except UnauthorizedError as exc:
             return DownloadOutcome(doc, "unauthorized", reason=str(exc))
         except FetchError as exc:

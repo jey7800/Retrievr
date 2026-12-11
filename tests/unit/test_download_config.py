@@ -174,6 +174,41 @@ def test_blocked_download_stops_the_loop(
     assert [o.status for o in outcomes] == ["blocked"]
 
 
+def test_a_lone_403_refuses_one_file_and_the_next_ones_are_tried(
+    site: respx.MockRouter, make_fetcher: Any, recipe: Recipe, tmp_path: Path
+) -> None:
+    # A broken link among public files (seen live: an editor link of the site's CMS).
+    site.get(SITE + "/files/a.pdf").respond(200, content=pdf_bytes("a"))
+    site.get(SITE + "/files/b.pdf").respond(403)
+    site.get(SITE + "/files/c.pdf").respond(200, content=pdf_bytes("c"))
+    outcomes = Downloader(make_fetcher(), tmp_path).download_all(
+        recipe, [_doc("a.pdf"), _doc("b.pdf", period="2025-Q3"), _doc("c.pdf", period="2025-Q2")]
+    )
+    assert [o.status for o in outcomes] == ["downloaded", "rejected", "downloaded"]
+    assert outcomes[1].http_status == 403 and "refuses this file" in (outcomes[1].reason or "")
+
+
+def test_403_in_a_row_is_a_block(
+    site: respx.MockRouter, make_fetcher: Any, recipe: Recipe, tmp_path: Path
+) -> None:
+    for name in "abcde":
+        site.get(f"{SITE}/files/{name}.pdf").respond(403)
+    docs = [_doc(f"{n}.pdf", period=f"2025-Q{i}") for i, n in enumerate("abcd", start=1)]
+    outcomes = Downloader(make_fetcher(), tmp_path).download_all(recipe, [*docs, _doc("e.pdf")])
+    assert [o.status for o in outcomes] == ["rejected", "rejected", "blocked"]
+
+
+def test_a_served_file_resets_the_count_of_refusals(
+    site: respx.MockRouter, make_fetcher: Any, recipe: Recipe, tmp_path: Path
+) -> None:
+    for name in "abde":
+        site.get(f"{SITE}/files/{name}.pdf").respond(403)
+    site.get(SITE + "/files/c.pdf").respond(200, content=pdf_bytes("c"))
+    docs = [_doc(f"{n}.pdf", period=f"2025-Q{i}") for i, n in enumerate("abcd", start=1)]
+    outcomes = Downloader(make_fetcher(), tmp_path).download_all(recipe, docs)
+    assert [o.status for o in outcomes] == ["rejected", "rejected", "downloaded", "rejected"]
+
+
 def test_settings_load_from_toml(tmp_path: Path) -> None:
     path = tmp_path / "retrievr.toml"
     path.write_text(

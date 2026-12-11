@@ -21,7 +21,9 @@ EventKind = Literal[
     "health_alert",  # a health check gave suspect, stale or broken
     "recipe_repaired",  # a repaired recipe passed validation and replaced the broken one
     "site_degraded",  # the recipe is broken and no repair passed: the old one stays active
-    "document_downloaded",  # one document handled by the downloader (progress, with status)
+    "document_downloaded",  # one document handled by the downloader: status, title, type, period
+    "llm_call_started",  # an LLM network call starts (step, model); never for a cache hit
+    "llm_call",  # an LLM call ended: step, model, cached, input/output tokens, cost_usd
     "page_captured",  # the text of a page was captured: new, changed or unchanged
 ]
 

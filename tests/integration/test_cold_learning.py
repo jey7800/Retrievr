@@ -23,6 +23,7 @@ from bench.model import BENCH, Site, load_ground_truth, load_sites
 from retrievr.api import Retrievr
 from retrievr.browser import ReplayDiscovery
 from retrievr.config import BrowserSettings, LLMSettings, Settings, StateSettings
+from retrievr.events import Event
 from retrievr.snapshots import ReplayTransport, load_index
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -104,3 +105,32 @@ def test_requests_compile_to_the_expected_filter(
             if compiled.matches(d.type, d.fiscal_year, d.language)
         }
         assert selected == truth.expected_for(request), (request.text, compiled)
+
+
+def test_learning_reports_each_llm_call_as_an_event(tmp_path: Path, offline: None) -> None:
+    """One ``llm_call`` event per call, with its step and tokens. Answers read from the
+    cache start no network call, so no ``llm_call_started``."""
+    site = _site("societegenerale")
+    truth = load_ground_truth(BENCH / "ground_truth" / "societegenerale.yaml")
+    settings = Settings(
+        llm=LLMSettings(model_small=MODEL, cache_dir=CACHE, cache="replay"),
+        state=StateSettings(state_dir=tmp_path / "state"),
+        browser=BrowserSettings(enabled=False),
+    )
+    snapshot = FIXTURES / "societegenerale"
+    captured = load_index(snapshot).captured_on()
+    events: list[Event] = []
+    r = Retrievr(
+        settings=settings,
+        fetch_transport=ReplayTransport(snapshot, lenient_bodies=True),
+        sleep=lambda _s: None,
+        today=captured.date() if captured else truth.captured_at,
+        on_event=events.append,
+    )
+    learned = r.learn(site.start_url, issuer=site.id, years=truth.fiscal_years)
+    assert learned.status == "learned", learned.errors
+    calls = [e for e in events if e.kind == "llm_call"]
+    assert len(calls) == learned.llm.calls + learned.llm.cached_calls > 0
+    assert all(e.data["cached"] and e.data["step"] and e.site == site.id for e in calls)
+    assert {"input_tokens", "output_tokens", "cost_usd", "model"} <= set(calls[0].data)
+    assert not [e for e in events if e.kind == "llm_call_started"]

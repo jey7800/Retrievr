@@ -231,6 +231,7 @@ class LLMClient:
         cache: ResponseCache | None = None,
         ledger: CostLedger | None = None,
         on_call: Callable[[CallRecord], None] | None = None,
+        on_start: Callable[[str, str], None] | None = None,
         transport: httpx.BaseTransport | None = None,
         api_key: str | None = None,
         require_key: bool = True,
@@ -241,6 +242,8 @@ class LLMClient:
         self.cache = cache if settings.cache != "off" else None
         self.ledger = ledger or CostLedger(settings.max_cost_per_run_usd)
         self._on_call = on_call
+        self._on_start = on_start
+        """Called with (step, model) before each network call (never for a cache hit)."""
         self._transport = transport
         self._api_key = api_key
         self._require_key = require_key
@@ -292,6 +295,8 @@ class LLMClient:
         if self.settings.cache == "replay":
             raise CacheMissError(f"{step}: no cached response for key {key} (model {model})")
         self.ledger.check()
+        if self._on_start is not None:
+            self._on_start(step, model)
         started = self._clock()
         try:
             value, entry = self._call(model, msgs, schema)

@@ -117,6 +117,15 @@ def test_downloads_report_progress(tmp_path: Path, offline: None) -> None:
     progress = [e for e in events if e.kind == "document_downloaded"]
     assert len(progress) == len(outcome.downloads)
     assert progress[-1].data["index"] == progress[-1].data["total"] == len(outcome.documents)
+    # Hosts show what each file is without parsing the message (title, type, period).
+    by_url = {o.document.url: o for o in outcome.downloads}
+    for event, done in zip(progress, outcome.downloads, strict=True):
+        assert event.data["title"] == done.document.title
+        assert event.data["type"] == done.document.type
+        assert event.data["period"] == done.document.period
+        assert event.data["fiscal_year"] == done.document.fiscal_year
+        assert event.data["path"] == (done.entry.path if done.entry else None)
+    assert by_url
 
 
 def test_state_works_from_another_working_directory(

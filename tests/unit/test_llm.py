@@ -215,3 +215,23 @@ def test_failed_calls_are_logged_and_paid() -> None:
     (record,) = llm.ledger.calls
     assert not record.cached and "empty reply" in record.response
     assert llm.ledger.spent_usd == pytest.approx(0.004)
+
+
+def test_on_start_is_called_before_network_calls_only(tmp_path: Path) -> None:
+    """Hosts animate an LLM call while it runs: ``on_start`` comes before the request,
+    never for an answer read from the cache."""
+    endpoint = Endpoint(httpx.Response(200, json=_reply('{"name": "a", "count": 2}')))
+    started: list[tuple[str, str]] = []
+    cfg = LLMSettings(base_url="https://llm.test/v1")
+    with LLMClient(
+        cfg,
+        cache=ResponseCache(tmp_path),
+        transport=httpx.MockTransport(endpoint),
+        api_key="test-key",
+        sleep=lambda _s: None,
+        on_start=lambda step, model: started.append((step, model)),
+    ) as llm:
+        llm.structured(MESSAGES, Answer, step="test")
+        llm.structured(MESSAGES, Answer, step="test")
+    assert started == [("test", cfg.model_small)]
+    assert len(endpoint.bodies) == 1

@@ -55,6 +55,7 @@ from retrievr.learn import (
 )
 from retrievr.llm import (
     BudgetExceededError,
+    CallRecord,
     CostLedger,
     LLMClient,
     LLMError,
@@ -292,15 +293,23 @@ class Retrievr:
             sleep=self._sleep,
         )
 
-    def _llm(self, run_id: str) -> tuple[StructuredLLM, CostLedger | None]:
+    def _llm(self, run_id: str, site: str) -> tuple[StructuredLLM, CostLedger | None]:
         if self._llm_override is not None:
             return self._llm_override, getattr(self._llm_override, "ledger", None)
         cfg = self.settings.llm
         cache_dir = cfg.cache_dir or self.settings.state.state_dir / "llm_cache"
+
+        def called(record: CallRecord) -> None:
+            self.store.record_llm_call(run_id, record)
+            self._emit_llm_call(site, record)
+
         client = LLMClient(
             cfg,
             cache=ResponseCache(cache_dir),
-            on_call=lambda record: self.store.record_llm_call(run_id, record),
+            on_call=called,
+            on_start=lambda step, model: self._emit(
+                "llm_call_started", site, f"{step} ({model})", step=step, model=model
+            ),
             transport=self._llm_transport,
             require_key=self._llm_transport is None,
             sleep=self._sleep,
@@ -322,7 +331,7 @@ class Retrievr:
     def compile_request(self, request: str) -> tuple[Filter, LLMUsage]:
         """Compile ``request`` into a filter (cached), outside any learn or run."""
         run_id = self.store.start_run("compile", None)
-        llm, ledger = self._llm(run_id)
+        llm, ledger = self._llm(run_id, "")
         try:
             compiled = self.compile(llm, request)
         finally:
@@ -338,6 +347,7 @@ class Retrievr:
         def progress(outcome: DownloadOutcome, index: int, total: int) -> None:
             where = outcome.entry.path if outcome.entry else outcome.document.url
             detail = f" ({outcome.reason})" if outcome.reason else ""
+            doc = outcome.document
             self._emit(
                 "document_downloaded",
                 site,
@@ -345,9 +355,29 @@ class Retrievr:
                 status=outcome.status,
                 index=index,
                 total=total,
+                title=doc.title,
+                type=doc.type,
+                period=doc.period,
+                fiscal_year=doc.fiscal_year,
+                path=outcome.entry.path if outcome.entry else None,
+                reason=outcome.reason or None,
             )
 
         return Downloader(fetcher, self.settings.output.output_dir, on_outcome=progress)
+
+    def _emit_llm_call(self, site: str, record: CallRecord) -> None:
+        cached = " (cached)" if record.cached else ""
+        self._emit(
+            "llm_call",
+            site,
+            f"{record.step} ({record.model}){cached}",
+            step=record.step,
+            model=record.model,
+            cached=record.cached,
+            input_tokens=record.input_tokens,
+            output_tokens=record.output_tokens,
+            cost_usd=record.cost_usd,
+        )
 
     def _emit(self, kind: str, site: str, message: str, **data: object) -> None:
         emit(self.on_event, Event(kind, site, message, data))  # type: ignore[arg-type]
@@ -414,7 +444,7 @@ class Retrievr:
         run_id = self.store.start_run("learn", site)
         result = LearnResult(site=site, status="error", run_id=run_id)
         started = time.monotonic()
-        llm, ledger = self._llm(run_id)
+        llm, ledger = self._llm(run_id, site)
         try:
             with self._fetcher() as fetcher:
                 self._learn(url, request, site, years, download, fetcher, llm, result)
@@ -574,7 +604,7 @@ class Retrievr:
                     outcome.status = "degraded"
                     if not repair:
                         return outcome
-                    llm, ledger = self._llm(run_id)
+                    llm, ledger = self._llm(run_id, site)
                     fixed = self._repair(site, recipe, report, fetcher, years, run_id, llm, ledger)
                     outcome.repair = fixed
                     if fixed.status != "repaired" or fixed.recipe is None:
@@ -586,7 +616,7 @@ class Retrievr:
                     return outcome
                 request = request or self.store.site_request(site)
                 if llm is None:
-                    llm, ledger = self._llm(run_id)
+                    llm, ledger = self._llm(run_id, site)
                 try:
                     new = classify_remaining(
                         llm,
@@ -734,7 +764,7 @@ class Retrievr:
                 if not report.repair_needed:
                     result.reason = f"health is {report.verdict}"
                     return result
-                llm, ledger = self._llm(run_id)
+                llm, ledger = self._llm(run_id, site)
                 result = self._repair(site, recipe, report, fetcher, years, run_id, llm, ledger)
         finally:
             if isinstance(llm, LLMClient):
